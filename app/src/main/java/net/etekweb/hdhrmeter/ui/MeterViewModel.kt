@@ -31,7 +31,7 @@ import net.etekweb.hdhrmeter.data.HardwareDecodeMode
 import net.etekweb.hdhrmeter.data.isIdle
 import net.etekweb.hdhrmeter.data.hdhrGuideKey
 import net.etekweb.hdhrmeter.data.normalizeGuideUrl
-import net.etekweb.hdhrmeter.data.normalizeDvrAddress
+import net.etekweb.hdhrmeter.data.normalizeTransferAddress
 import net.etekweb.hdhrmeter.data.rememberTuner
 import net.etekweb.hdhrmeter.data.sameTuner
 import net.etekweb.hdhrmeter.data.mergeSignal
@@ -170,7 +170,10 @@ data class UiState(
     val scanError: String? = null,
     val tunerAddError: String? = null,
     val manualHost: String = "",
-    val dvrAddress: String = "",
+    val transferAddresses: List<String> = emptyList(),
+    val transferAddress: String = "",
+    val transferDraft: String = "",
+    val transferDraftError: String? = null,
     val guideSources: List<String> = emptyList(),
     val guideMode: GuideMode = GuideMode.HdHomeRun,
     val activeGuideUrl: String = "",
@@ -327,12 +330,14 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
     private val _ui = MutableStateFlow(
         store.loadGuideLibrary().let { guides ->
             val recent = store.loadRecent()
+            val transfers = store.loadTransferServers()
             UiState(
                 guideSources = guides.sources,
                 guideMode = guides.mode,
                 activeGuideUrl = guides.activeUrl,
                 savedTuners = store.loadSavedTuners(),
-                dvrAddress = store.loadDvrAddress(),
+                transferAddresses = transfers.addresses,
+                transferAddress = transfers.activeAddress,
                 selectedDevice = recent,
                 tunerReach = if (recent == null) TunerReach.Missing else TunerReach.Checking,
                 overlayTab = overlayTabFromStored(store.loadOverlayTab()),
@@ -510,25 +515,42 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         refreshRecordings()
     }
 
-    fun setDvrAddress(input: String) {
-        val address = if (input.isBlank()) "" else normalizeDvrAddress(input) ?: return
-        if (address == _ui.value.dvrAddress) return
-        store.saveDvrAddress(address)
+    fun setTransferDraft(value: String) {
+        _ui.update { it.copy(transferDraft = value, transferDraftError = null) }
+    }
+
+    fun addTransferServer() {
+        val state = _ui.value
+        val address = normalizeTransferAddress(state.transferDraft)
+        if (address == null) {
+            _ui.update { it.copy(transferDraftError = "Enter a valid transfer server address.") }
+            return
+        }
+        val addresses = (state.transferAddresses + address).distinct()
+        store.saveTransferServers(addresses, address)
         _ui.update {
             it.copy(
-                dvrAddress = address,
-                dvr = it.dvr.copy(
-                    recordings = emptyList(),
-                    selectedId = null,
-                    confirmDelete = false,
-                    actionError = null,
-                    enginesFound = 0,
-                    storage = null,
-                    warning = null,
-                ),
+                transferAddresses = addresses,
+                transferAddress = address,
+                transferDraft = "",
+                transferDraftError = null,
             )
         }
-        refreshRecordings()
+    }
+
+    fun selectTransferServer(address: String) {
+        val state = _ui.value
+        if (address == state.transferAddress || (address.isNotEmpty() && address !in state.transferAddresses)) return
+        store.saveTransferServers(state.transferAddresses, address)
+        _ui.update { it.copy(transferAddress = address) }
+    }
+
+    fun removeTransferServer(address: String) {
+        val state = _ui.value
+        val addresses = state.transferAddresses - address
+        val active = state.transferAddress.takeIf { it in addresses }.orEmpty()
+        store.saveTransferServers(addresses, active)
+        _ui.update { it.copy(transferAddresses = addresses, transferAddress = active) }
     }
 
     fun refreshRecordings() {
@@ -538,7 +560,7 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         recordingJob = viewModelScope.launch {
             _ui.update { it.copy(dvr = it.dvr.copy(loading = true, error = null)) }
             val result = withContext(Dispatchers.IO) {
-                runCatching { client.loadRecordings(request.selectedDevice, request.dvrAddress) }
+                runCatching { client.loadRecordings(request.selectedDevice) }
             }
             if (!isActive || generation != recordingGeneration) return@launch
             result.onSuccess { library ->
@@ -770,13 +792,12 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
             DvrSection.Scheduled -> {
                 val item = dvr.scheduled.firstOrNull { it.id == dvr.selectedScheduledId } ?: return
                 val devices = authDevices()
-                val dvrAddress = _ui.value.dvrAddress
                 val generation = ++dvrActionGeneration
                 dvrActionJob?.cancel()
                 _ui.update { it.copy(dvr = it.dvr.copy(acting = true, actionError = null)) }
                 dvrActionJob = viewModelScope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        runCatching { client.cancelScheduled(devices, item, dvrAddress) }
+                        runCatching { client.cancelScheduled(devices, item) }
                     }
                     if (!isActive || generation != dvrActionGeneration) return@launch
                     result.onSuccess { outcome ->
@@ -830,14 +851,13 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         if (dvr.acting || !dvr.editingPadding) return
         val item = dvr.scheduled.firstOrNull { it.id == dvr.selectedScheduledId } ?: return
         val devices = authDevices()
-        val dvrAddress = _ui.value.dvrAddress
         val ruleId = item.ruleId
         val generation = ++dvrActionGeneration
         dvrActionJob?.cancel()
         _ui.update { it.copy(dvr = it.dvr.copy(acting = true, actionError = null)) }
         dvrActionJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { client.changeRulePadding(devices, ruleId, startPaddingSec, endPaddingSec, dvrAddress) }
+                runCatching { client.changeRulePadding(devices, ruleId, startPaddingSec, endPaddingSec) }
             }
             if (!isActive || generation != dvrActionGeneration) return@launch
             result.onSuccess { outcome ->
@@ -1158,10 +1178,12 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         lineupGeneration++
         dismissTuners()
         store.clearRecent()
+        val dvr = dvrForTuner(null)
         _ui.update {
             it.copy(
                 savedTuners = saved,
                 selectedDevice = null,
+                dvr = dvr,
                 tunerReach = TunerReach.Missing,
                 channels = emptyList(),
                 channelsLoading = false,
@@ -1394,7 +1416,6 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.schedule.saving) return
         val generation = ++scheduleGeneration
         val devices = authDevices()
-        val dvrAddress = _ui.value.dvrAddress
         val existing = oneOffRuleFor(
             _ui.value.schedule.rules,
             pending.channelNumber,
@@ -1413,7 +1434,6 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
                         startPaddingSec,
                         endPaddingSec,
                         existing?.id,
-                        dvrAddress,
                     )
                 }
             }
@@ -1974,6 +1994,24 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         return _ui.value.selectedDevice
     }
 
+    private fun dvrForTuner(device: HdhrDevice?): DvrState {
+        val state = _ui.value
+        val previous = state.selectedDevice
+        if (device?.deviceId == previous?.deviceId &&
+            device?.baseUrl == previous?.baseUrl &&
+            device?.host == previous?.host
+        ) return state.dvr
+
+        recordingGeneration++
+        scheduledGeneration++
+        dvrActionGeneration++
+        recordingJob?.cancel()
+        scheduledJob?.cancel()
+        dvrActionJob?.cancel()
+        engineOriginKnown = false
+        return DvrState(storageForecastEnabled = state.dvr.storageForecastEnabled, section = state.dvr.section)
+    }
+
     private fun beginProbe(device: HdhrDevice, userInitiated: Boolean) {
         val generation = ++probeGeneration
         if (userInitiated) {
@@ -1981,10 +2019,12 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
             store.saveSavedTuners(saved)
             store.saveRecent(device)
             dismissTuners()
+            val dvr = dvrForTuner(device)
             _ui.update {
                 it.copy(
                     savedTuners = saved,
                     selectedDevice = device,
+                    dvr = dvr,
                     tunerReach = TunerReach.Checking,
                     tab = AppTab.Lineup,
                     channels = emptyList(),
@@ -2030,10 +2070,12 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         val saved = rememberTuner(store.loadSavedTuners(), device)
         store.saveSavedTuners(saved)
         store.saveRecent(device)
+        val dvr = dvrForTuner(device)
         if (same) {
             _ui.update {
                 it.copy(
                     selectedDevice = device,
+                    dvr = dvr,
                     savedTuners = saved,
                     tab = if (fromUser) AppTab.Lineup else it.tab,
                     tunerAddError = null,
@@ -2045,6 +2087,7 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 selectedDevice = device,
+                dvr = dvr,
                 savedTuners = saved,
                 tunerReach = TunerReach.Ready,
                 tab = if (fromUser) AppTab.Lineup else it.tab,
@@ -2096,7 +2139,8 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
         val saved = rememberTuner(store.loadSavedTuners(), found)
         store.saveSavedTuners(saved)
         store.saveRecent(found)
-        _ui.update { it.copy(selectedDevice = found, savedTuners = saved) }
+        val dvr = dvrForTuner(found)
+        _ui.update { it.copy(selectedDevice = found, savedTuners = saved, dvr = dvr) }
     }
 
     private fun forgetFavoriteEdits() {
@@ -2249,9 +2293,8 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun resolveEngine(device: HdhrDevice, refresh: Boolean): String? {
         if (!refresh && engineOriginKnown) return engineOrigin
-        val dvrAddress = _ui.value.dvrAddress
         val found = withContext(Dispatchers.IO) {
-            runCatching { client.liveTimeshiftBase(device, dvrAddress) }.getOrNull()
+            runCatching { client.liveTimeshiftBase(device) }.getOrNull()
         }
         engineOrigin = found
         engineOriginKnown = true

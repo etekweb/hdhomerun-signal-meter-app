@@ -13,7 +13,6 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.net.URI
 import java.net.URL
 
 class HdhrException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -52,51 +51,26 @@ class HdhrClient(context: Context) {
         }
     }
 
-    /** The DVR service that provides the live buffer. */
-    fun liveTimeshiftBase(tuner: HdhrDevice, dvrAddress: String): String? =
-        findRecordEngines(tuner, dvrAddress)
-            .filter { it.baseUrl != null }
-            .minByOrNull { ipRank(it.host) }
-            ?.baseUrl
+    /** The active tuner's DVR service provides the live buffer. */
+    fun liveTimeshiftBase(tuner: HdhrDevice): String? = recordEngineFor(tuner)?.baseUrl
 
     fun loadRecordings(
-        tuner: HdhrDevice? = null,
-        dvrAddress: String = "",
+        tuner: HdhrDevice?,
         nowEpochMs: Long = System.currentTimeMillis(),
     ): RecordingLibrary {
-        val engines = findRecordEngines(tuner, dvrAddress)
-        if (engines.isEmpty() && dvrAddress.isNotBlank()) {
-            throw HdhrException("No HDHomeRun DVR storage answered at $dvrAddress.")
+        val engine = tuner?.let(::recordEngineFor) ?: return RecordingLibrary(emptyList(), 0, null)
+        val loaded = try {
+            recordingsOn(engine, nowEpochMs)
+        } catch (error: HdhrException) {
+            throw error
+        } catch (error: Exception) {
+            throw HdhrException("Could not read recordings.", error)
         }
-        if (engines.isEmpty()) return RecordingLibrary(emptyList(), 0, null)
-        val recordings = ArrayList<Recording>()
-        var failedEngines = 0
-        var incomplete = false
-        var lastError: Exception? = null
-        for (engine in engines) {
-            try {
-                val loaded = recordingsOn(engine, nowEpochMs)
-                recordings += loaded.recordings
-                if (loaded.incomplete) incomplete = true
-            } catch (error: Exception) {
-                failedEngines++
-                lastError = error
-            }
-        }
-        if (recordings.isEmpty() && failedEngines == engines.size) {
-            val message = (lastError as? HdhrException)?.message ?: "Could not read recordings."
-            throw HdhrException(message, lastError)
-        }
-        val warning = when {
-            failedEngines > 0 || incomplete -> "Some recordings could not be read."
-            else -> null
-        }
-        val named = if (engines.size > 1) recordings else recordings.map { it.copy(sourceName = null) }
         return RecordingLibrary(
-            sortRecordings(named),
-            engines.size,
-            warning,
-            combineStorage(engines.map { it.space }),
+            recordings = sortRecordings(loaded.recordings.map { it.copy(sourceName = null) }),
+            enginesFound = 1,
+            warning = "Some recordings could not be read.".takeIf { loaded.incomplete },
+            storage = engine.space,
         )
     }
 
@@ -192,7 +166,6 @@ class HdhrClient(context: Context) {
         startPaddingSec: Int,
         endPaddingSec: Int,
         existingRuleId: String?,
-        dvrAddress: String = "",
     ): ScheduleOutcome {
         val auth = combinedAuth(devices)
         val startSec = startEpochMs / 1000L
@@ -224,7 +197,7 @@ class HdhrClient(context: Context) {
         if (oneOffRuleFor(rules, channelNumber, startEpochMs) == null) {
             throw HdhrException("The DVR did not accept this recording.")
         }
-        return ScheduleOutcome(rules, pokeRecordEngines(devices.firstOrNull(), dvrAddress))
+        return ScheduleOutcome(rules, pokeRecordEngine(devices.firstOrNull()))
     }
 
     /**
@@ -314,7 +287,6 @@ class HdhrClient(context: Context) {
     fun cancelScheduled(
         devices: List<HdhrDevice>,
         item: ScheduledRecording,
-        dvrAddress: String = "",
     ): ScheduleOutcome {
         val auth = combinedAuth(devices)
         val tuner = devices.firstOrNull()
@@ -325,7 +297,7 @@ class HdhrClient(context: Context) {
             if (rules.any { it.id == item.ruleId }) {
                 throw HdhrException("The DVR did not cancel this recording.")
             }
-            return ScheduleOutcome(rules, pokeRecordEngines(tuner, dvrAddress, "The schedule was updated"))
+            return ScheduleOutcome(rules, pokeRecordEngine(tuner, "The schedule was updated"))
         }
         val programId = item.programId?.trim().orEmpty()
         val query = skipEpisodeQuery(item.seriesId, programId, item.startEpochMs / 1000L)
@@ -341,7 +313,7 @@ class HdhrClient(context: Context) {
             throw HdhrException(actionFailure(response.code, response.body, "Could not cancel the recording"))
         }
         val refreshed = runCatching { fetchRules(auth) }.getOrNull()
-        val poked = pokeRecordEngines(tuner, dvrAddress, "The schedule was updated")
+        val poked = pokeRecordEngine(tuner, "The schedule was updated")
         val warning = if (refreshed == null) {
             val note = "The recording was canceled, but the schedule could not be read again."
             if (poked == null) note else "$note $poked"
@@ -357,7 +329,6 @@ class HdhrClient(context: Context) {
         ruleId: String,
         startPaddingSec: Int,
         endPaddingSec: Int,
-        dvrAddress: String = "",
     ): ScheduleOutcome {
         val auth = combinedAuth(devices)
         val query = oneOffScheduleQuery(null, ruleId, "", 0L, startPaddingSec, endPaddingSec)
@@ -368,7 +339,7 @@ class HdhrClient(context: Context) {
         }
         return ScheduleOutcome(
             rules,
-            pokeRecordEngines(devices.firstOrNull(), dvrAddress, "The schedule was updated"),
+            pokeRecordEngine(devices.firstOrNull(), "The schedule was updated"),
         )
     }
 
@@ -454,37 +425,8 @@ class HdhrClient(context: Context) {
 
     private data class UdpHit(val device: UdpDevice, val sourceIp: String)
 
-    private fun discoverStorage(target: InetAddress? = null): List<UdpHit> {
-        val lock = if (target == null) multicastLock() else null
-        try {
-            lock?.acquire()
-            return listenForDevices(
-                listOf(HdhrPackets.discoverStorageRequest(), HdhrPackets.discoverStorageRequestTypeOnly()),
-                HdhrPackets::parseStorageDiscoverReply,
-                target,
-            )
-        } finally {
-            if (lock?.isHeld == true) lock.release()
-        }
-    }
-
-    private fun recordEngineAtAddress(address: String): RecordEngine? {
-        val base = "http://$address"
-        val uri = URI(base)
-        if (uri.port != -1) return recordEngineOverHttp(base)
-        return discoverRecordEngineAt(uri.host) ?: recordEngineOverHttp(base)
-    }
-
-    private fun findRecordEngines(tuner: HdhrDevice?, dvrAddress: String): List<RecordEngine> {
-        if (dvrAddress.isNotBlank()) {
-            return listOfNotNull(normalizeDvrAddress(dvrAddress)?.let(::recordEngineAtAddress))
-        }
-        val local = runCatching { discoverStorage() }.getOrDefault(emptyList())
-            .mapNotNull { recordEngine(it) }
-        return local.ifEmpty {
-            listOfNotNull(tuner?.let { recordEngineOverHttp(it.baseUrl) ?: discoverRecordEngineAt(it.host) })
-        }
-    }
+    private fun recordEngineFor(tuner: HdhrDevice): RecordEngine? =
+        recordEngineOverHttp(tuner.baseUrl) ?: discoverRecordEngineAt(tuner.host)
 
     private fun recordEngineOverHttp(base: String): RecordEngine? {
         val response = runCatching { http("${base.trimEnd('/')}/discover.json") }.getOrNull() ?: return null
@@ -494,24 +436,27 @@ class HdhrClient(context: Context) {
 
     private fun discoverRecordEngineAt(host: String): RecordEngine? {
         val target = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
-        val hits = runCatching { discoverStorage(target) }.getOrDefault(emptyList())
-        return hits.firstNotNullOfOrNull { recordEngine(it, directHost = host) }
+        val hits = runCatching {
+            listenForDevices(
+                listOf(HdhrPackets.discoverStorageRequest(), HdhrPackets.discoverStorageRequestTypeOnly()),
+                HdhrPackets::parseStorageDiscoverReply,
+                target,
+            )
+        }.getOrDefault(emptyList())
+        return hits.firstNotNullOfOrNull { recordEngine(it, host) }
     }
 
-    private fun recordEngine(hit: UdpHit, directHost: String? = null): RecordEngine? {
-        val sourceIp = directHost ?: hit.sourceIp
-        val direct = directHost != null
+    private fun recordEngine(hit: UdpHit, host: String): RecordEngine? {
         val base = hit.device.baseUrl?.let {
-            val usable = usableBase(it, sourceIp)
-            (if (direct) rewriteLanUrl(usable, sourceIp, direct = true) else usable).trimEnd('/')
+            rewriteLanUrl(usableBase(it, host), host, direct = true).trimEnd('/')
         }
         var name = "HDHomeRun DVR"
-        var storage = hit.device.storageUrl?.let { rewriteLanUrl(it, sourceIp, direct) }
+        var storage = hit.device.storageUrl?.let { rewriteLanUrl(it, host, direct = true) }
         var space: StorageSpace? = null
         if (base != null) {
             val response = runCatching { http("$base/discover.json", readMs = 4_000) }.getOrNull()
             if (response != null && response.code in 200..299) {
-                parseRecordEngineDiscover(response.body, sourceIp, direct)?.let { parsed ->
+                parseRecordEngineDiscover(response.body, host, direct = true)?.let { parsed ->
                     name = parsed.name
                     if (!parsed.storageUrl.isNullOrBlank()) storage = parsed.storageUrl
                     space = parsed.space
@@ -522,10 +467,10 @@ class HdhrClient(context: Context) {
         val url = storage?.let { httpRecordingUrl(it) } ?: return null
         return RecordEngine(
             name = name,
-            host = hostOf(url) ?: sourceIp,
+            host = hostOf(url) ?: host,
             storageUrl = url,
             space = space,
-            direct = direct,
+            direct = true,
             baseUrl = base ?: recordEngineOrigin(url),
         )
     }
@@ -852,21 +797,16 @@ class HdhrClient(context: Context) {
     }
 
     /** Requests an immediate DVR refresh after the recording rule has been saved. */
-    private fun pokeRecordEngines(
+    private fun pokeRecordEngine(
         tuner: HdhrDevice?,
-        dvrAddress: String,
         leadIn: String = "The recording is scheduled",
     ): String? {
-        val engines = runCatching { findRecordEngines(tuner, dvrAddress) }.getOrDefault(emptyList())
-        var poked = false
-        for (engine in engines) {
-            val url = engine.syncUrl ?: continue
-            val response = runCatching {
+        val response = runCatching {
+            tuner?.let(::recordEngineFor)?.syncUrl?.let { url ->
                 http(url, method = "POST", connectMs = 4_000, readMs = 8_000)
-            }.getOrNull()
-            if (response != null && response.code in 200..299) poked = true
-        }
-        if (!poked) return "$leadIn, but the app could not confirm an immediate refresh with the DVR."
+            }
+        }.getOrNull()
+        if (response == null || response.code !in 200..299) return "$leadIn, but the app could not confirm an immediate refresh with the DVR."
         return null
     }
 }

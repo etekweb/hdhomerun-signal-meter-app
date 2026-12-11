@@ -303,16 +303,6 @@ class RecordingsTest {
     }
 
     @Test
-    fun manualDvrAddressAcceptsAHostWithAnOptionalPort() {
-        assertEquals("dvr.example", normalizeDvrAddress("dvr.example"))
-        assertEquals("100.64.1.20:59090", normalizeDvrAddress(" http://100.64.1.20:59090/ "))
-        assertEquals("[fd7a:115c:a1e0::12]:59090", normalizeDvrAddress("[fd7a:115c:a1e0::12]:59090"))
-        assertNull(normalizeDvrAddress("dvr.example:65536"))
-        assertNull(normalizeDvrAddress("http://dvr.example/recorded_files.json"))
-        assertNull(normalizeDvrAddress("http://user@dvr.example"))
-    }
-
-    @Test
     fun discoverJsonSuppliesCapacity() {
         val parsed = parseRecordEngineDiscover(
             """{"FriendlyName":"HDHomeRun RECORD","StorageURL":"http://dvr.local:59090/recorded_files.json","FreeSpace":1363153027072,"TotalSpace":4000000000000}""",
@@ -363,29 +353,6 @@ class RecordingsTest {
         assertEquals(
             "1,36 TB free / 4 TB",
             formatStorageCapacity(StorageSpace(1_360_000_000_000L, 4_000_000_000_000L), Locale.GERMANY),
-        )
-    }
-
-    @Test
-    fun capacitySumsEnginesThatReportedATotal() {
-        val combined = combineStorage(
-            listOf(
-                StorageSpace(1_000_000_000_000L, 2_000_000_000_000L),
-                null,
-                StorageSpace(5, 1),
-                StorageSpace(500_000_000_000L, 2_000_000_000_000L),
-            ),
-        )
-        assertEquals(StorageSpace(1_500_000_000_000L, 4_000_000_000_000L), combined)
-        assertNull(combineStorage(emptyList()))
-        assertNull(combineStorage(listOf(null, StorageSpace(5, 1))))
-        assertNull(
-            combineStorage(
-                listOf(
-                    StorageSpace(Long.MAX_VALUE - 5, Long.MAX_VALUE - 5),
-                    StorageSpace(10, 10),
-                ),
-            ),
         )
     }
 }

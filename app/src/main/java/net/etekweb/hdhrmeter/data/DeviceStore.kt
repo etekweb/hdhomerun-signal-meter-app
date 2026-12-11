@@ -11,10 +11,17 @@ class DeviceStore(context: Context) {
         prefs.edit().putString(KEY_HOST, host).apply()
     }
 
-    fun loadDvrAddress(): String = prefs.getString(KEY_DVR_ADDRESS, "").orEmpty()
+    internal fun loadTransferServers(): TransferServerLibrary =
+        resolveTransferServers(
+            storedAddresses = prefs.getString(KEY_TRANSFER_ADDRESSES, null),
+            storedActive = prefs.getString(KEY_TRANSFER_ADDRESS, "").orEmpty(),
+        )
 
-    fun saveDvrAddress(address: String) {
-        prefs.edit().putString(KEY_DVR_ADDRESS, address).apply()
+    internal fun saveTransferServers(addresses: List<String>, activeAddress: String) {
+        prefs.edit()
+            .putString(KEY_TRANSFER_ADDRESSES, addresses.joinToString("\n"))
+            .putString(KEY_TRANSFER_ADDRESS, activeAddress)
+            .apply()
     }
 
     fun loadGuideLibrary(): GuideLibrary {
@@ -172,7 +179,8 @@ class DeviceStore(context: Context) {
     private companion object {
         const val PREFS = "hdhr_meter"
         const val KEY_HOST = "manual_host"
-        const val KEY_DVR_ADDRESS = "dvr_address"
+        const val KEY_TRANSFER_ADDRESSES = "transfer_addresses"
+        const val KEY_TRANSFER_ADDRESS = "transfer_address"
         const val KEY_GUIDE_HOST = "guide_host"
         const val KEY_GUIDE_SOURCES = "guide_sources"
         const val KEY_GUIDE_ACTIVE = "guide_active"

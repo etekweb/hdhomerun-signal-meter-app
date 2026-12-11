@@ -113,6 +113,16 @@ private fun clock(epochMs: Long, zone: ZoneId, formatter: DateTimeFormatter): St
         .replace('\u00A0', ' ')
 }
 
+internal fun formatShortDuration(totalSec: Long): String {
+    val minutes = totalSec / 60
+    val seconds = totalSec % 60
+    return when {
+        minutes == 0L -> "$seconds sec"
+        seconds == 0L -> "$minutes min"
+        else -> "$minutes min $seconds sec"
+    }
+}
+
 fun formatBitrate(bps: Long?): String {
     if (bps == null || bps <= 0L) return "—"
     return if (bps >= 1_000_000L) {

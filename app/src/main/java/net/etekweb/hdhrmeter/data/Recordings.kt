@@ -36,6 +36,7 @@ data class Recording(
      * Null when the engine omitted it. [RECORDING_RESUME_WATCHED] means it was watched to the end.
      */
     val resumeSec: Long? = null,
+    val seriesId: String? = null,
 )
 
 /** Free and total bytes from record-engine discover.json. */
@@ -117,23 +118,6 @@ internal fun storageSpace(freeBytes: Long?, totalBytes: Long?): StorageSpace? {
     if (freeBytes == null || totalBytes == null) return null
     if (freeBytes < 0L || totalBytes <= 0L || freeBytes > totalBytes) return null
     return StorageSpace(freeBytes, totalBytes)
-}
-
-/** One ratio for every engine that reported a usable pair. Overflow hides the total. */
-internal fun combineStorage(spaces: List<StorageSpace?>): StorageSpace? {
-    var free = 0L
-    var total = 0L
-    var any = false
-    for (space in spaces) {
-        val usable = space?.takeIf { it.freeBytes >= 0L && it.totalBytes > 0L && it.freeBytes <= it.totalBytes }
-            ?: continue
-        if (free > Long.MAX_VALUE - usable.freeBytes || total > Long.MAX_VALUE - usable.totalBytes) return null
-        free += usable.freeBytes
-        total += usable.totalBytes
-        any = true
-    }
-    if (!any) return null
-    return StorageSpace(free, total)
 }
 
 /** "1.36 TB / 4 TB". Null when the pair is missing or inconsistent. */
@@ -243,16 +227,6 @@ internal fun rewriteLanUrl(url: String, sourceHost: String, direct: Boolean = fa
     } catch (_: Exception) {
         url
     }
-}
-
-internal fun normalizeDvrAddress(input: String): String? {
-    val address = input.trim().removePrefix("http://").removeSuffix("/")
-    val uri = runCatching { URI("http://$address") }.getOrNull() ?: return null
-    if (uri.host == null || uri.rawUserInfo != null || !uri.rawPath.isNullOrEmpty() ||
-        uri.rawQuery != null || uri.rawFragment != null || address.endsWith(':') ||
-        (uri.port != -1 && uri.port !in 1..65535)
-    ) return null
-    return uri.rawAuthority
 }
 
 private fun readRecordingDocument(
@@ -370,6 +344,7 @@ private fun recordingFrom(
         programId = programId,
         cmdUrl = item.optText("CmdURL")?.takeIf { it.startsWith("http://") || it.startsWith("https://") },
         resumeSec = item.optResume("Resume"),
+        seriesId = seriesId,
     )
 }
 

@@ -85,7 +85,10 @@ fun DvrScreen(
     onSavePadding: (Int, Int) -> Unit,
     onStorageForecast: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(Unit) { onEnsure(); onEnsureScheduled() }
+    LaunchedEffect(state.selectedDevice?.deviceId, state.selectedDevice?.baseUrl, state.selectedDevice?.host) {
+        onEnsure()
+        onEnsureScheduled()
+    }
     LaunchedEffect(state.dvr.section) {
         if (state.dvr.section == DvrSection.Scheduled) onEnsureScheduled()
     }
@@ -94,7 +97,10 @@ fun DvrScreen(
     val scheduled = dvr.scheduled.firstOrNull { it.id == dvr.selectedScheduledId }
     when {
         dvr.section == DvrSection.Recordings && recording != null -> {
-            RecordingDetail(recording, dvr.acting, dvr.actionError, onClose, onPlay, onJoinLive, onResume, onDelete)
+            RecordingDetail(
+                recording, state.transferAddress, dvr.acting, dvr.actionError,
+                onClose, onPlay, onJoinLive, onResume, onDelete,
+            )
         }
         dvr.section == DvrSection.Scheduled && scheduled != null -> {
             ScheduledDetail(
@@ -270,7 +276,7 @@ private fun RecordingList(
         dvr.loading || !dvr.loaded -> DvrMessage("Looking for recordings…", modifier)
         !dvr.error.isNullOrBlank() -> DvrMessage(dvr.error, modifier, Bad)
         dvr.loaded && dvr.enginesFound == 0 -> {
-            DvrMessage("No HDHomeRun DVR storage answered. For a separate DVR, add its address in Settings.", modifier)
+            DvrMessage("No DVR storage answered on the selected tuner.", modifier)
         }
         dvr.loaded -> DvrMessage("No recordings.", modifier)
     }
@@ -480,6 +486,7 @@ private fun ScheduledRow(item: ScheduledRecording, nowMs: Long, onClick: () -> U
 @Composable
 private fun RecordingDetail(
     recording: Recording,
+    transferAddress: String,
     acting: Boolean,
     actionError: String?,
     onClose: () -> Unit,
@@ -567,6 +574,9 @@ private fun RecordingDetail(
                     onPlay = onPlay,
                     onJoinLive = onJoinLive.takeIf { recording.stillRecording },
                 )
+            }
+            if (transferAddress.isNotBlank()) {
+                RecordingTransferSection(transferAddress, recording, enabled = !acting)
             }
             if (!actionError.isNullOrBlank()) {
                 Text(actionError, color = Bad, style = MaterialTheme.typography.bodyMedium)
@@ -840,16 +850,8 @@ private fun scheduledOnAir(item: ScheduledRecording, nowMs: Long): Boolean {
     return nowMs >= item.startEpochMs && nowMs < end
 }
 
-private fun formatPadding(totalSec: Int): String {
-    if (totalSec <= 0) return "None"
-    val minutes = totalSec / 60
-    val seconds = totalSec % 60
-    return when {
-        minutes == 0 -> "$seconds sec"
-        seconds == 0 -> "$minutes min"
-        else -> "$minutes min $seconds sec"
-    }
-}
+private fun formatPadding(totalSec: Int): String =
+    if (totalSec <= 0) "None" else formatShortDuration(totalSec.toLong())
 
 private fun windowText(startMs: Long, endMs: Long?, nowMs: Long): String {
     val day = formatGuideDay(startMs, nowMs)

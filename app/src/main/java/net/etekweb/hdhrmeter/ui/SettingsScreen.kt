@@ -44,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +74,6 @@ import net.etekweb.hdhrmeter.data.HardwareDecodeMode
 import net.etekweb.hdhrmeter.data.HdhrDevice
 import net.etekweb.hdhrmeter.data.mergeTuners
 import net.etekweb.hdhrmeter.data.hdhrGuideKey
-import net.etekweb.hdhrmeter.data.normalizeDvrAddress
 import net.etekweb.hdhrmeter.data.sameTuner
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,7 +85,10 @@ fun SettingsScreen(
     onAddDevice: () -> Unit,
     onSelectDevice: (HdhrDevice) -> Unit,
     onRemoveDevice: (HdhrDevice) -> Unit,
-    onDvrAddressChange: (String) -> Unit,
+    onTransferDraft: (String) -> Unit,
+    onAddTransferServer: () -> Unit,
+    onSelectTransferServer: (String) -> Unit,
+    onRemoveTransferServer: (String) -> Unit,
     onGuideDraft: (String) -> Unit,
     onAddGuide: () -> Unit,
     onSelectNone: () -> Unit,
@@ -171,7 +172,44 @@ fun SettingsScreen(
                     HorizontalDivider(color = InkRaised, modifier = Modifier.padding(vertical = 6.dp))
                 }
                 item {
-                    DvrAddressField(state.dvrAddress, onDvrAddressChange)
+                    Text("Transfer servers", style = MaterialTheme.typography.titleMedium, color = Paper)
+                }
+                item {
+                    ChoiceRow(
+                        selected = state.transferAddress.isEmpty(),
+                        onSelect = { onSelectTransferServer("") },
+                        onRemove = null,
+                        removeDescription = "",
+                    ) {
+                        Text("None", style = MaterialTheme.typography.titleMedium, color = Paper)
+                        Text("Disable Copy to server", style = MaterialTheme.typography.bodyMedium, color = Muted)
+                    }
+                }
+                items(state.transferAddresses, key = { address -> "transfer:$address" }) { address ->
+                    ChoiceRow(
+                        selected = address == state.transferAddress,
+                        onSelect = { onSelectTransferServer(address) },
+                        onRemove = { onRemoveTransferServer(address) },
+                        removeDescription = "Remove transfer server",
+                    ) {
+                        Text(
+                            address,
+                            color = Paper,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                item {
+                    SourceDraftField(
+                        draft = state.transferDraft,
+                        error = state.transferDraftError,
+                        placeholder = "http://192.168.1.50:8787",
+                        onDraft = onTransferDraft,
+                        onAdd = onAddTransferServer,
+                    )
                 }
                 item {
                     HorizontalDivider(color = InkRaised, modifier = Modifier.padding(vertical = 6.dp))
@@ -224,7 +262,13 @@ fun SettingsScreen(
                     HorizontalDivider(color = InkRaised, modifier = Modifier.padding(vertical = 6.dp))
                 }
                 item {
-                    GuideDraftField(state, onGuideDraft, onAddGuide)
+                    SourceDraftField(
+                        draft = state.guideDraft,
+                        error = state.guideDraftError,
+                        placeholder = "http://10.0.0.241:8080/xmlguide.xmltv",
+                        onDraft = onGuideDraft,
+                        onAdd = onAddGuide,
+                    )
                 }
                 item {
                     Text("Playback", style = MaterialTheme.typography.titleMedium, color = Paper)
@@ -244,33 +288,6 @@ fun SettingsScreen(
                     AppUpdateSection()
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DvrAddressField(address: String, onSave: (String) -> Unit) {
-    var draft by rememberSaveable(address) { mutableStateOf(address) }
-    val normalized = if (draft.isBlank()) "" else normalizeDvrAddress(draft)
-    val canSave = normalized != null && normalized != address
-    val save = { if (canSave) onSave(draft) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("DVR address", style = MaterialTheme.typography.titleMedium, color = Paper)
-        Text(
-            "Optional. Enter the DVR’s IP address or hostname, with its port if needed. Leave blank for automatic discovery.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Muted,
-        )
-        SettingsTextField(
-            value = draft,
-            onValueChange = { draft = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = "192.168.1.20",
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { save() }),
-        )
-        Button(onClick = save, enabled = canSave, modifier = Modifier.align(Alignment.End).tvFocusBorder()) {
-            Text("Save DVR address")
         }
     }
 }
@@ -582,39 +599,41 @@ internal fun settingsFieldReadOnly(television: Boolean, editing: Boolean): Boole
     television && !editing
 
 @Composable
-private fun GuideDraftField(
-    state: UiState,
+private fun SourceDraftField(
+    draft: String,
+    error: String?,
+    placeholder: String,
     onDraft: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
-    val draft = state.guideDraft.trim()
+    val canAdd = draft.isNotBlank()
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(bottom = 8.dp),
     ) {
         SettingsTextField(
-            value = state.guideDraft,
+            value = draft,
             onValueChange = onDraft,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = "http://10.0.0.241:8080/xmlguide.xmltv",
+            placeholder = placeholder,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Uri,
                 imeAction = ImeAction.Go,
             ),
-            keyboardActions = KeyboardActions(onGo = { if (draft.isNotEmpty()) onAdd() }),
+            keyboardActions = KeyboardActions(onGo = { if (canAdd) onAdd() }),
         )
-        if (state.guideDraftError != null || draft.isNotEmpty()) {
+        if (error != null || canAdd) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(Modifier.weight(1f)) {
-                    state.guideDraftError?.let { message ->
+                    error?.let { message ->
                         Text(message, color = Bad, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                if (draft.isNotEmpty()) {
+                if (canAdd) {
                     Button(onClick = onAdd, modifier = Modifier.tvFocusBorder()) { Text("Add") }
                 }
             }
