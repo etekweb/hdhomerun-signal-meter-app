@@ -119,7 +119,9 @@ fun DvrScreen(
     }
     if (dvr.confirmDelete) {
         deleteCopy(dvr)?.let { copy ->
-            DeleteConfirmDialog(
+            DvrConfirmDialog(
+                confirmLabel = "Delete",
+                confirmColor = Bad,
                 title = copy.title,
                 body = copy.body,
                 acting = dvr.acting,
@@ -567,13 +569,36 @@ private fun RecordingDetail(
                 )
             }
             if (!recording.playUrl.isNullOrBlank()) {
+                val canResume = recordingCanResume(recording)
+                var confirmJoinLive by remember(recording.id, canResume, recording.stillRecording) {
+                    mutableStateOf(false)
+                }
                 RecordingPlayActions(
-                    canResume = recordingCanResume(recording),
+                    canResume = canResume,
                     enabled = !acting,
                     onResume = onResume,
                     onPlay = onPlay,
-                    onJoinLive = onJoinLive.takeIf { recording.stillRecording },
+                    onJoinLive = when {
+                        !recording.stillRecording -> null
+                        canResume -> ({ confirmJoinLive = true })
+                        else -> onJoinLive
+                    },
                 )
+                if (confirmJoinLive) {
+                    DvrConfirmDialog(
+                        title = "Join live?",
+                        body = "You’ve already started watching this recording. Skip ahead to the live broadcast?",
+                        confirmLabel = "Join Live",
+                        confirmColor = Amber,
+                        acting = acting,
+                        error = null,
+                        onDismiss = { confirmJoinLive = false },
+                        onConfirm = {
+                            confirmJoinLive = false
+                            onJoinLive()
+                        },
+                    )
+                }
             }
             if (transferAddress.isNotBlank()) {
                 RecordingTransferSection(transferAddress, recording, enabled = !acting)
@@ -725,7 +750,9 @@ private fun ScheduledDetail(
 }
 
 @Composable
-private fun DeleteConfirmDialog(
+private fun DvrConfirmDialog(
+    confirmLabel: String,
+    confirmColor: Color,
     title: String,
     body: String,
     acting: Boolean,
@@ -765,7 +792,7 @@ private fun DeleteConfirmDialog(
                         onClick = onConfirm,
                         enabled = !acting,
                         modifier = Modifier.tvFocusBorder(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Bad, contentColor = Ink),
+                        colors = ButtonDefaults.buttonColors(containerColor = confirmColor, contentColor = Ink),
                     ) {
                         if (acting) {
                             CircularProgressIndicator(
@@ -774,7 +801,7 @@ private fun DeleteConfirmDialog(
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            Text("Delete")
+                            Text(confirmLabel)
                         }
                     }
                 }
