@@ -698,6 +698,7 @@ class MeterViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         startRecording(recording, start)
+        if (recording.stillRecording && recording.recordEndEpochMs == null) ensureRecordingRules()
     }
 
     /** Loads future recordings the first time the Scheduled tab is shown. */

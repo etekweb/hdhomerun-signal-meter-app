@@ -1,12 +1,37 @@
 package net.etekweb.hdhrmeter.player
 
 import net.etekweb.hdhrmeter.data.TIMESHIFT_LIVE_BYTE
+import net.etekweb.hdhrmeter.data.RecordingRule
+import net.etekweb.hdhrmeter.data.parseRecordingIndex
+import net.etekweb.hdhrmeter.data.recordingSpan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackTimelineTest {
+    @Test
+    fun extendedRecordingShowsAllNinetyMinutesButOnlySeeksThroughRecordedVideo() {
+        val now = 1_700_004_500_000L
+        val recording = parseRecordingIndex(
+            """[{"Title":"Game","ChannelNumber":"4.1","StartTime":1700000000,"EndTime":1700003600,
+                "RecordStartTime":1700000000,"RecordEndTime":1700005400}]""",
+            now, null,
+        ).recordings.single()
+        val rules = listOf(RecordingRule("1", "G", "Game", listOf("4.1"), 1700000000L, 0, 1800))
+        val span = recordingSpan(recording, now, 4500000L)
+        val stop = recordingBarEndMs(recording, rules)
+        val bar = playbackBar(span.startMs, now, span.endMs, null, stop, span.seekable)
+        assertEquals(1_700_005_400_000L, bar.endMs)
+        assertEquals(2f / 3f, bar.fraction(recording.endEpochMs!!), 0.0001f)
+        assertEquals(now, bar.wallAt(1f))
+        assertEquals(span.startMs + 4_050_000L, bar.wallAt(0.75f))
+
+        val open = recording.copy(recordEndEpochMs = null)
+        assertEquals(stop, recordingBarEndMs(open, rules))
+        assertEquals(recording.endEpochMs, recordingBarEndMs(open, emptyList()))
+    }
+
     @Test
     fun pictureClockKeepsItsPositionWhenTheMediaTimestampResets() {
         val picture = PictureClock()

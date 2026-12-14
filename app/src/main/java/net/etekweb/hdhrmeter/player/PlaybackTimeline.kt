@@ -1,6 +1,20 @@
 package net.etekweb.hdhrmeter.player
 
 import net.etekweb.hdhrmeter.data.TIMESHIFT_LIVE_BYTE
+import net.etekweb.hdhrmeter.data.Recording
+import net.etekweb.hdhrmeter.data.RecordingRule
+import net.etekweb.hdhrmeter.data.oneOffRuleFor
+import net.etekweb.hdhrmeter.data.seriesRuleFor
+
+/** The engine's planned end already includes padding. Only estimate it for open-ended files. */
+internal fun recordingBarEndMs(recording: Recording, rules: List<RecordingRule>): Long? {
+    recording.recordEndEpochMs?.let { return it }
+    val end = recording.endEpochMs ?: return null
+    val channel = recording.channelNumber ?: return end
+    val rule = recording.startEpochMs?.let { oneOffRuleFor(rules, channel, it) }
+        ?: seriesRuleFor(rules, channel, recording.title)
+    return end + (rule?.endPaddingSec ?: 0) * 1_000L
+}
 
 /**
  * Where "jump to the beginning" lands.

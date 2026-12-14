@@ -110,6 +110,7 @@ import net.etekweb.hdhrmeter.player.SKIP_STEP_MS
 import net.etekweb.hdhrmeter.player.VideoStats
 import net.etekweb.hdhrmeter.player.formatSkipDelta
 import net.etekweb.hdhrmeter.player.playbackBar
+import net.etekweb.hdhrmeter.player.recordingBarEndMs
 import kotlin.math.roundToInt
 import org.videolan.libvlc.util.VLCVideoLayout
 
@@ -1243,7 +1244,9 @@ private fun Transport(
     val enabledStops = enabledTransportStopsFor(state)
     val controls = enabledStops.isNotEmpty()
     val entryTab = overlayTabsFor(file).first()
-    val recordingStop = program?.stopEpochMs.takeIf { clock.recordingLive }
+    val recordingStop = if (clock.recordingLive && state.screen is Screen.PlayRecording) {
+        recordingBarEndMs(state.screen.recording, state.schedule.rules)
+    } else null
     val endLabel = when {
         clock.recordingLive -> formatClockTime(maxOf(recordingStop ?: clock.liveMs, clock.liveMs))
         file && clock.timeshift -> formatClockTime(clock.liveMs)
